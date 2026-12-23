@@ -15,6 +15,10 @@ coverage/
 *.tsbuildinfo
 .yomiyasu/
 .yomiyasu-work/
+.tla/
+specs/tla/*_TTrace_*.tla
+specs/tla/*_TTrace_*.bin
+specs/tla/states/
 __pycache__/
 *.pyc
 

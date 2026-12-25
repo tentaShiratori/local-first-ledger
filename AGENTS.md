@@ -15,6 +15,7 @@ mise exec -- node --version
 mise exec -- pnpm --version
 mise exec -- skills --version
 mise exec -- python --version
+mise exec -- java -version
 ```
 
 期待する出力の目安は次のとおりです。
@@ -23,6 +24,7 @@ mise exec -- python --version
 - `pnpm` → `10.33.4`
 - `skills` → `1.7.6`
 - `python` → `Python 3.13.18`（実行ファイルは `.venv` 配下）
+- `java` → Temurin `21.0.13.1`（TLC 用）
 
 版の定義は `mise.toml` と `mise.lock` です。`latest` や曖昧な範囲へ戻さないでください。
 
@@ -113,6 +115,8 @@ mise exec -- pnpm check
 mise exec -- pnpm test run src/env-smoke.test.ts
 mise exec -- skills list
 mise exec -- python --version
+mise exec -- java -version
+mise exec -- pnpm verify:tla
 ```
 
 `pnpm check` は typecheck / lint / fmt / deadcode / test:coverage / build を順に実行します。個別実行は `pnpm typecheck`、`pnpm lint`、`pnpm fmt`、`pnpm deadcode`、`pnpm test:coverage`、`pnpm build` です。書式修正は `pnpm fmt:write` です。`pnpm build` はライブラリ（`tsc`）とアプリ（`vp build` → `dist-app/`）の両方です。

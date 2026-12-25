@@ -23,6 +23,8 @@
     "verify:relay-sync": "pnpm build && node scripts/verify-relay-sync.mjs",
     "verify:conflict-fields": "pnpm build && node scripts/verify-conflict-fields.mjs",
     "verify:integration": "pnpm build && node scripts/verify-integration.mjs",
+    "verify:tla": "node scripts/verify-tla.mjs",
+    "verify:tla:counterexample": "node scripts/verify-tla.mjs --counterexample",
     "check": "pnpm typecheck && pnpm lint && pnpm fmt && pnpm deadcode && pnpm test:coverage && pnpm build"
   },
   "dependencies": {

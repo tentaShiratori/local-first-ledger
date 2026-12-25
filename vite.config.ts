@@ -47,6 +47,8 @@ export default defineConfig({
       "dist/**",
       "dist-app/**",
       ".e2e/**",
+      ".tla/**",
+      "specs/**",
     ],
   },
   // Oxlint（Vite+ 同梱）
@@ -60,6 +62,8 @@ export default defineConfig({
       "dist-app/**",
       ".e2e/**",
       "e2e/**",
+      ".tla/**",
+      "specs/**",
     ],
     jsPlugins: [{ name: "vite-plus", specifier: "vite-plus/oxlint-plugin" }],
     rules: { "vite-plus/prefer-vite-plus-imports": "error" },

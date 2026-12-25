@@ -7,7 +7,7 @@ import * as Y from "yjs";
 
 import { createNodeWebSocketFactory } from "../relay/node-ws.js";
 import { startRelayServer, type RelayServer } from "../relay/server.js";
-import { createFileUpdateLogStore } from "../relay/store.js";
+import { createMemoryUpdateLogStore } from "../relay/store.js";
 import { addEntry, createLedgerDocument, listEntries } from "./document.js";
 import { createMemoryOutboundQueue, createMemorySyncCursor } from "./outbound-queue.js";
 import { createLedgerSyncClient, type LedgerSyncClient } from "./sync-client.js";
@@ -52,9 +52,7 @@ async function startHarness(replicaCount: number, dataDir?: string): Promise<Har
   const server = await startRelayServer({
     host: "127.0.0.1",
     port: 0,
-    ...(dataDir === undefined
-      ? { store: createFileUpdateLogStore(await mkdtemp(path.join(os.tmpdir(), "relay-mem-"))) }
-      : { dataDir }),
+    ...(dataDir === undefined ? { store: createMemoryUpdateLogStore() } : { dataDir }),
   });
   const createWebSocket = createNodeWebSocketFactory();
   const clients = Array.from({ length: replicaCount }, (_, index) => {
@@ -123,10 +121,9 @@ describe("relay differential sync", () => {
 
   it("converges after both clients edit while disconnected", { timeout: 20_000 }, async () => {
     const dataDir = await mkdtemp(path.join(os.tmpdir(), "relay-offline-"));
-    const store = createFileUpdateLogStore(dataDir);
     const createWebSocket = createNodeWebSocketFactory();
 
-    const server = await startRelayServer({ host: "127.0.0.1", port: 0, store });
+    const server = await startRelayServer({ host: "127.0.0.1", port: 0, dataDir });
     const port = server.port;
     const clients = [0, 1].map((index) => {
       const doc = new Y.Doc();
@@ -176,7 +173,7 @@ describe("relay differential sync", () => {
     // 未送信キューへ載るのを待つ
     await new Promise((resolve) => setTimeout(resolve, 50));
 
-    const server2 = await startRelayServer({ host: "127.0.0.1", port, store });
+    const server2 = await startRelayServer({ host: "127.0.0.1", port, dataDir });
     cleanups.push(async () => {
       for (const client of clients) {
         client.sync.stop();
@@ -380,7 +377,7 @@ describe("relay differential sync", () => {
       expect(row.bytes).toBeInstanceOf(Uint8Array);
       expect(row.bytes.byteLength).toBeGreaterThan(0);
     }
-    // 保管は length-prefixed の opaque フレームのみ。サーバーは Y.Doc を持たない。
+    // 保管は opaque バイト列のみ。サーバーは Y.Doc を持たない。
     expect(await harness.server.store.headSeq("family-demo")).toBe(stored.length);
   });
 });

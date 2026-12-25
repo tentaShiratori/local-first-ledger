@@ -94,7 +94,7 @@ mise exec -- pnpm preview
 
 ### 中継サーバー（v0.3.0）
 
-1. 中継を起動する（既定 `ws://127.0.0.1:8787`。保管は `.relay-data/`）
+1. 中継を起動する（既定 `ws://127.0.0.1:8787`。保管は `.relay-data/relay.sqlite`。SQLite の WAL モード）
 
 ```bash
 mise exec -- pnpm relay
@@ -109,6 +109,8 @@ http://127.0.0.1:5173/?doc=family-demo&relay=ws://127.0.0.1:8787
 オプション: `--host` / `--port` / `--data-dir`、または環境変数 `RELAY_HOST` / `RELAY_PORT` / `RELAY_DATA_DIR`。
 
 認証はない。インターネットへ一般公開しない。
+
+中継を止めて同じ `--data-dir` で再起動しても、保管済みの更新から追いつける。新しい端末は seq 0 から更新を受け取り、既存端末と同じ一覧・合計・変更履歴へそろう。
 
 書式を直すときは `mise exec -- pnpm fmt:write` です。CRDT 収束テスト・台帳・同期・環境確認用テストは次のとおりです。
 

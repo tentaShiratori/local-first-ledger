@@ -119,7 +119,7 @@ export {
 
 export {
   startRelayServer,
-  createFileUpdateLogStore,
+  createSqliteUpdateLogStore,
   createMemoryUpdateLogStore,
   assertSafeDocId,
   base64ToBytes,

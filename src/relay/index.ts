@@ -11,7 +11,7 @@ export {
 
 export {
   assertSafeDocId,
-  createFileUpdateLogStore,
+  createSqliteUpdateLogStore,
   createMemoryUpdateLogStore,
   type StoredEntry,
   type UpdateLogStore,

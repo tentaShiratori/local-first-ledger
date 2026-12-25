@@ -1,5 +1,6 @@
-import { mkdir, open, readFile } from "node:fs/promises";
+import { mkdirSync } from "node:fs";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 
 export type StoredEntry = {
   seq: number;
@@ -14,9 +15,11 @@ export type UpdateLogStore = {
   append(docId: string, bytes: Uint8Array): Promise<number>;
   readFrom(docId: string, fromSeq: number): Promise<StoredEntry[]>;
   headSeq(docId: string): Promise<number>;
+  close(): Promise<void>;
 };
 
 const DOC_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+const RELAY_SQLITE_FILE = "relay.sqlite";
 
 export function assertSafeDocId(docId: string): void {
   if (!DOC_ID_PATTERN.test(docId)) {
@@ -24,40 +27,40 @@ export function assertSafeDocId(docId: string): void {
   }
 }
 
-function frame(bytes: Uint8Array): Uint8Array {
-  const header = new Uint8Array(4);
-  const view = new DataView(header.buffer);
-  view.setUint32(0, bytes.byteLength, false);
-  const out = new Uint8Array(4 + bytes.byteLength);
-  out.set(header, 0);
-  out.set(bytes, 4);
-  return out;
+function asNonNegativeInt(value: unknown, label: string): number {
+  if (typeof value !== "number" || !Number.isInteger(value) || value < 0) {
+    throw new Error(`corrupt update log: invalid ${label}`);
+  }
+  return value;
 }
 
-function parseFrames(buffer: Uint8Array): Uint8Array[] {
-  const frames: Uint8Array[] = [];
-  let offset = 0;
-  while (offset + 4 <= buffer.byteLength) {
-    const view = new DataView(buffer.buffer, buffer.byteOffset + offset, 4);
-    const length = view.getUint32(0, false);
-    offset += 4;
-    if (offset + length > buffer.byteLength) {
-      throw new Error("corrupt update log: truncated frame");
-    }
-    frames.push(buffer.slice(offset, offset + length));
-    offset += length;
+function asBlobBytes(value: unknown): Uint8Array {
+  if (value instanceof Uint8Array) {
+    return value.slice();
   }
-  if (offset !== buffer.byteLength) {
-    throw new Error("corrupt update log: trailing bytes");
+  throw new Error("corrupt update log: bytes is not a blob");
+}
+
+function readIntColumn(row: Record<string, unknown> | undefined, key: string): number {
+  if (row === undefined) {
+    throw new Error(`corrupt update log: missing ${key}`);
   }
-  return frames;
+  return asNonNegativeInt(row[key], key);
 }
 
 export function createMemoryUpdateLogStore(): UpdateLogStore {
   const logs = new Map<string, Uint8Array[]>();
+  let closed = false;
+
+  const ensureOpen = (): void => {
+    if (closed) {
+      throw new Error("update log store is closed");
+    }
+  };
 
   return {
     async append(docId, bytes) {
+      ensureOpen();
       assertSafeDocId(docId);
       const list = logs.get(docId) ?? [];
       const seq = list.length;
@@ -66,6 +69,7 @@ export function createMemoryUpdateLogStore(): UpdateLogStore {
       return seq;
     },
     async readFrom(docId, fromSeq) {
+      ensureOpen();
       assertSafeDocId(docId);
       const list = logs.get(docId) ?? [];
       const out: StoredEntry[] = [];
@@ -79,101 +83,92 @@ export function createMemoryUpdateLogStore(): UpdateLogStore {
       return out;
     },
     async headSeq(docId) {
+      ensureOpen();
       assertSafeDocId(docId);
       return logs.get(docId)?.length ?? 0;
+    },
+    async close() {
+      closed = true;
+      logs.clear();
     },
   };
 }
 
-type DocLock = {
-  chain: Promise<unknown>;
-};
-
 /**
- * ファイル追記ストア。`{dataDir}/{docId}.ylog` に length-prefixed フレームを並べる。
+ * SQLite（WAL）ストア。`{dataDir}/relay.sqlite` に `(doc_id, seq, bytes)` を保存する。
+ * seq はドキュメント ID ごとに 0 始まりの連番。
  */
-export function createFileUpdateLogStore(dataDir: string): UpdateLogStore {
-  const locks = new Map<string, DocLock>();
+export function createSqliteUpdateLogStore(dataDir: string): UpdateLogStore {
+  mkdirSync(dataDir, { recursive: true });
+  const dbPath = path.join(dataDir, RELAY_SQLITE_FILE);
+  const db = new DatabaseSync(dbPath);
+  db.exec("PRAGMA journal_mode = WAL;");
+  db.exec("PRAGMA synchronous = FULL;");
+  db.exec("PRAGMA busy_timeout = 5000;");
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS updates (
+      doc_id TEXT NOT NULL,
+      seq INTEGER NOT NULL,
+      bytes BLOB NOT NULL,
+      PRIMARY KEY (doc_id, seq)
+    );
+  `);
 
-  const withLock = async <T>(docId: string, work: () => Promise<T>): Promise<T> => {
-    const current = locks.get(docId) ?? { chain: Promise.resolve() };
-    let release!: () => void;
-    const gate = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    const previous = current.chain;
-    current.chain = previous.then(() => gate);
-    locks.set(docId, current);
-    await previous;
-    try {
-      return await work();
-    } finally {
-      release();
-    }
-  };
+  const nextSeqStmt = db.prepare(
+    "SELECT COALESCE(MAX(seq), -1) + 1 AS next_seq FROM updates WHERE doc_id = ?",
+  );
+  const insertStmt = db.prepare("INSERT INTO updates (doc_id, seq, bytes) VALUES (?, ?, ?)");
+  const readFromStmt = db.prepare(
+    "SELECT seq, bytes FROM updates WHERE doc_id = ? AND seq >= ? ORDER BY seq ASC",
+  );
+  const headSeqStmt = db.prepare(
+    "SELECT COALESCE(MAX(seq), -1) + 1 AS head_seq FROM updates WHERE doc_id = ?",
+  );
 
-  const filePathFor = (docId: string): string => {
-    assertSafeDocId(docId);
-    return path.join(dataDir, `${docId}.ylog`);
-  };
+  let closed = false;
 
-  const ensureDir = async (): Promise<void> => {
-    await mkdir(dataDir, { recursive: true });
-  };
-
-  const readAll = async (docId: string): Promise<Uint8Array[]> => {
-    const filePath = filePathFor(docId);
-    try {
-      const buffer = await readFile(filePath);
-      return parseFrames(new Uint8Array(buffer));
-    } catch (error) {
-      if (
-        error !== null &&
-        typeof error === "object" &&
-        "code" in error &&
-        error.code === "ENOENT"
-      ) {
-        return [];
-      }
-      throw error;
+  const ensureOpen = (): void => {
+    if (closed) {
+      throw new Error("update log store is closed");
     }
   };
 
   return {
     async append(docId, bytes) {
-      return withLock(docId, async () => {
-        await ensureDir();
-        const filePath = filePathFor(docId);
-        const frames = await readAll(docId);
-        const seq = frames.length;
-        const handle = await open(filePath, "a");
-        try {
-          await handle.write(frame(bytes));
-        } finally {
-          await handle.close();
-        }
+      ensureOpen();
+      assertSafeDocId(docId);
+      const copy = bytes.slice();
+      db.exec("BEGIN IMMEDIATE");
+      try {
+        const seq = readIntColumn(nextSeqStmt.get(docId), "next_seq");
+        insertStmt.run(docId, seq, copy);
+        db.exec("COMMIT");
         return seq;
-      });
+      } catch (error) {
+        db.exec("ROLLBACK");
+        throw error;
+      }
     },
     async readFrom(docId, fromSeq) {
-      return withLock(docId, async () => {
-        const frames = await readAll(docId);
-        const out: StoredEntry[] = [];
-        for (let seq = fromSeq; seq < frames.length; seq += 1) {
-          const bytes = frames[seq];
-          if (bytes === undefined) {
-            continue;
-          }
-          out.push({ seq, bytes: bytes.slice() });
-        }
-        return out;
-      });
+      ensureOpen();
+      assertSafeDocId(docId);
+      const rows = readFromStmt.all(docId, fromSeq);
+      return rows.map((row) => ({
+        seq: asNonNegativeInt(row.seq, "seq"),
+        bytes: asBlobBytes(row.bytes),
+      }));
     },
     async headSeq(docId) {
-      return withLock(docId, async () => {
-        const frames = await readAll(docId);
-        return frames.length;
-      });
+      ensureOpen();
+      assertSafeDocId(docId);
+      return readIntColumn(headSeqStmt.get(docId), "head_seq");
+    },
+    async close() {
+      if (closed) {
+        return;
+      }
+      closed = true;
+      db.close();
     },
   };
 }

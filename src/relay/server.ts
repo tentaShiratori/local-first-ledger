@@ -8,7 +8,7 @@ import {
   parseClientMessage,
   type ServerToClientMessage,
 } from "./protocol.js";
-import { createFileUpdateLogStore, type UpdateLogStore } from "./store.js";
+import { createSqliteUpdateLogStore, type UpdateLogStore } from "./store.js";
 
 export type RelayServerOptions = {
   host?: string;
@@ -42,7 +42,13 @@ function send(socket: WebSocket, message: ServerToClientMessage): void {
 export async function startRelayServer(options: RelayServerOptions = {}): Promise<RelayServer> {
   const host = options.host ?? "127.0.0.1";
   const port = options.port ?? 0;
-  const store = options.store ?? createFileUpdateLogStore(options.dataDir ?? ".relay-data");
+  const ownsStore = options.store === undefined;
+  const store = options.store ?? createSqliteUpdateLogStore(options.dataDir ?? ".relay-data");
+  const closeOwnedStore = async (): Promise<void> => {
+    if (ownsStore) {
+      await store.close();
+    }
+  };
 
   const httpServer: HttpServer = createServer((_req, res) => {
     res.writeHead(200, { "Content-Type": "text/plain; charset=utf-8" });
@@ -145,12 +151,22 @@ export async function startRelayServer(options: RelayServerOptions = {}): Promis
     });
   });
 
-  await new Promise<void>((resolve) => {
-    httpServer.listen(port, host, resolve);
-  });
+  try {
+    await new Promise<void>((resolve, reject) => {
+      httpServer.once("error", reject);
+      httpServer.listen(port, host, () => {
+        httpServer.off("error", reject);
+        resolve();
+      });
+    });
+  } catch (error) {
+    await closeOwnedStore();
+    throw error;
+  }
 
   const address = httpServer.address();
   if (address === null || typeof address === "string") {
+    await closeOwnedStore();
     throw new Error("failed to bind relay server");
   }
 
@@ -164,22 +180,26 @@ export async function startRelayServer(options: RelayServerOptions = {}): Promis
         client.terminate();
       }
       rooms.clear();
-      await new Promise<void>((resolve, reject) => {
-        wss.close((error) => {
-          if (error) {
-            reject(error);
-            return;
-          }
-          httpServer.closeAllConnections();
-          httpServer.close((httpError) => {
-            if (httpError) {
-              reject(httpError);
+      try {
+        await new Promise<void>((resolve, reject) => {
+          wss.close((error) => {
+            if (error) {
+              reject(error);
               return;
             }
-            resolve();
+            httpServer.closeAllConnections();
+            httpServer.close((httpError) => {
+              if (httpError) {
+                reject(httpError);
+                return;
+              }
+              resolve();
+            });
           });
         });
-      });
+      } finally {
+        await closeOwnedStore();
+      }
     },
   };
 }
